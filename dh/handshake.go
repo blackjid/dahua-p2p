@@ -345,15 +345,21 @@ func Handshake(opts HandshakeOptions) (result *HandshakeResult, err error) {
 
 	var relayChannelBody string
 	if needsAuth {
-		respNonceStr := channelResp.Body["body/Nonce"]
-		respNonce, _ := strconv.Atoi(respNonceStr)
-		relayAuth := GetDeviceAuth(opts.DeviceUsername, deviceKey, respNonce, randsalt, "")
+		relayNonce := GetDeviceNonce()
+		relayAuth := GetDeviceAuth(opts.DeviceUsername, deviceKey, relayNonce, randsalt, "")
 		relayChannelBody = fmt.Sprintf("<body>%s<agentAddr>%s</agentAddr></body>", relayAuth, agentAddr)
 	} else {
 		relayChannelBody = fmt.Sprintf("<body><agentAddr>%s</agentAddr></body>", agentAddr)
 	}
 	if err = p2pClient.Request(fmt.Sprintf("/device/%s/relay-channel", opts.Serial), relayChannelBody); err != nil {
 		return nil, fmt.Errorf("failed to request relay channel: %w", err)
+	}
+	relayChannelResp, err := p2pClient.Read()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read relay channel response: %w", err)
+	}
+	if err = validateRelayChannelResponse(relayChannelResp); err != nil {
+		return nil, err
 	}
 
 	// Step 9: Connect to agent for PTCP session
@@ -637,4 +643,19 @@ func performDirectHandshake(client *UDPClient, cid []byte, devicePubAddr, device
 	opts.trace("PTCP session established with device")
 
 	return session, nil
+}
+
+func validateRelayChannelResponse(resp *Response) error {
+	if resp.Code < 400 {
+		return nil
+	}
+
+	detail := resp.Body["body/Error"]
+	if detail == "" {
+		detail = resp.Status
+	}
+	if resp.Code == 403 {
+		return fmt.Errorf("relay channel rejected: %w: %s", ErrAuthenticationFailed, detail)
+	}
+	return fmt.Errorf("relay channel rejected: %s", detail)
 }
